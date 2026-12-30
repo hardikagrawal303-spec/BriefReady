@@ -2,7 +2,7 @@
 
 import re
 
-from api.models import CHECKLIST_SLOTS, TO_BE_CONFIRMED, Conflict, Item, Slot
+from api.models import CHECKLIST_SLOTS, TO_BE_CONFIRMED, Conflict, Exclusion, Item, Slot
 
 MIN_QUOTE_LENGTH = 2
 
@@ -307,6 +307,33 @@ def verify_conflicts(conflicts: list[Conflict], source_text: str) -> list[Confli
         if verify_quote(conflict.quote_a, source_text)
         and verify_quote(conflict.quote_b, source_text)
     ]
+
+
+def verify_exclusions(quotes: list[str], source_text: str) -> list[Exclusion]:
+    """Keep only exclusions with a verified quote that includes a negation word.
+
+    Both text and quote are set to the client's exact matched words from
+    source_text. Duplicates (ignoring case and whitespace) are removed.
+    """
+    result: list[Exclusion] = []
+    seen: set[str] = set()
+
+    for candidate in quotes:
+        match = find_quote_match(candidate, source_text)
+        if match is None:
+            continue
+        start, end = match
+        matched_text = source_text[start:end]
+        cleaned = _NON_NEGATING_PREFIX_RE.sub(" ", matched_text)
+        if not _NEGATION_RE.search(cleaned):
+            continue
+        key = normalize_text(matched_text)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(Exclusion(text=matched_text, quote=matched_text))
+
+    return result
 
 
 def missing_slots(items: list[Item]) -> list[Slot]:

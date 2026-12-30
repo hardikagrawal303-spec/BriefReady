@@ -12,6 +12,7 @@ from api.rules import (
     missing_slots,
     normalize_text,
     verify_conflicts,
+    verify_exclusions,
     verify_item,
     verify_items,
     verify_quote,
@@ -375,6 +376,32 @@ class TestConflicts:
         assert len(kept) == 1
         assert kept[0].quote_a == "Launch in May"
         assert kept[0].quote_b == "by June 15"
+
+
+class TestExclusions:
+    def test_keeps_only_verified_negated_exclusions_with_exact_source_words(self) -> None:
+        source = (
+            "No more than 5 pages. We need a gallery. "
+            "No login, no payments. We don't want a blog."
+        )
+        exclusions = verify_exclusions(
+            [
+                "no login",  # different case — exact source casing preserved
+                "NO LOGIN",  # duplicate after normalization
+                "no payments",
+                "don't want a blog",
+                "login",  # missing negation word -> rejected
+                "No more than 5 pages",  # non-negating idiom -> rejected
+                "no chat",  # not in source -> rejected
+                "a",  # too short -> rejected
+            ],
+            source,
+        )
+        assert [(e.text, e.quote) for e in exclusions] == [
+            ("No login", "No login"),
+            ("no payments", "no payments"),
+            ("don't want a blog", "don't want a blog"),
+        ]
 
 
 class TestSlotCoverageAndModels:
