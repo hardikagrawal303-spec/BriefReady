@@ -87,7 +87,6 @@ Open http://127.0.0.1:5173. Run tests with `.venv\Scripts\python -m pytest`.
 - No saved history: refreshing clears the brief
 - The rate limit is held in memory and resets on restart
 - Conflict detection and client replies are not available yet
-- At 360px the "Sample" badge overlaps a top-bar button
 - No automated frontend tests
 
 ## Planned next

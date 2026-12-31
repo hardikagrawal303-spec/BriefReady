@@ -1256,7 +1256,23 @@ textarea {
 /* Compact / mobile adjustments (including 360px) */
 @media (max-width: 680px) {
   .topbar {
-    padding: 0 12px;
+    height: auto;
+    min-height: 64px;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    row-gap: 8px;
+    column-gap: 10px;
+    padding: 10px 12px;
+  }
+
+  .topbar__left {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .topbar__right {
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .btn--topbar-secondary {
