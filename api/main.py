@@ -10,6 +10,8 @@ from typing import Callable
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from api.llm import (
     LLMBadOutputError,
@@ -129,7 +131,38 @@ def _to_verified_items(
     return verify_items(raw_items, source_text), id_map
 
 
-def create_app() -> FastAPI:
+def _resolve_static_file(dist_dir: Path, full_path: str) -> Path | None:
+    """Resolve a path inside dist_dir safely, preventing directory traversal."""
+    if not full_path:
+        return None
+    root = dist_dir.resolve()
+    candidate = (root / full_path).resolve()
+    if not candidate.is_relative_to(root) or not candidate.is_file():
+        return None
+    return candidate
+
+
+def _register_frontend_routes(app: FastAPI, dist_dir: Path) -> None:
+    """Mount built Vite assets and SPA fallback when web/dist is present."""
+    index_file = dist_dir / "index.html"
+    if not index_file.is_file():
+        return
+
+    assets_dir = dist_dir / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend(full_path: str) -> FileResponse:
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = _resolve_static_file(dist_dir, full_path)
+        if candidate is not None:
+            return FileResponse(candidate)
+        return FileResponse(index_file)
+
+
+def create_app(static_dir: Path | None = None) -> FastAPI:
     app = FastAPI(title="BriefReady API")
     app.state.rate_limiter = SlidingWindowRateLimiter()
     app.state.trusted_proxy_hops = _default_trusted_proxy_hops()
@@ -185,6 +218,13 @@ def create_app() -> FastAPI:
             exclusions=exclusions,
             questions=questions,
         )
+
+    dist_dir = (
+        static_dir
+        if static_dir is not None
+        else Path(__file__).resolve().parent.parent / "web" / "dist"
+    )
+    _register_frontend_routes(app, dist_dir)
 
     return app
 

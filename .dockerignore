@@ -1,0 +1,33 @@
+# Secrets and local environment
+.env
+.env.*
+.venv/
+venv/
+env/
+ENV/
+
+# Git and editor files
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# Python caches and tests
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+api/tests/
+api/requirements-dev.txt
+
+# Node modules and local build artifacts
+node_modules/
+web/node_modules/
+dist/
+web/dist/
+*.log
+
+# Project docs
+AGENTS.md
+README.md

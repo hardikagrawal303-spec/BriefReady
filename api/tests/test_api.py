@@ -1,5 +1,6 @@
 """Tests for FastAPI POST /api/analyse, question fallbacks, and Gemini error handling."""
 
+from pathlib import Path
 import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -528,3 +529,41 @@ class TestGeminiWrapper:
             with pytest.raises(LLMQuotaError):
                 call_gemini_for_brief("Need a site.")
         assert quota_client.interactions.create.call_count == 1
+
+
+class TestFrontendStaticServing:
+    def test_serves_index_assets_and_protects_api_404_and_traversal(
+        self, tmp_path: Path
+    ) -> None:
+        dist_dir = tmp_path / "dist"
+        assets_dir = dist_dir / "assets"
+        assets_dir.mkdir(parents=True)
+        (dist_dir / "index.html").write_text("<html><body>BriefReady</body></html>")
+        (assets_dir / "app.js").write_text("console.log('ok');")
+        (tmp_path / ".env").write_text("GEMINI_API_KEY=secret-value")
+
+        app = create_app(static_dir=dist_dir)
+        app.state.llm_callable = lambda _: LlmDraft()
+        client = TestClient(app)
+
+        root_res = client.get("/")
+        assert root_res.status_code == 200
+        assert "BriefReady" in root_res.text
+
+        asset_res = client.get("/assets/app.js")
+        assert asset_res.status_code == 200
+        assert "console.log('ok');" in asset_res.text
+
+        spa_res = client.get("/some/client/route")
+        assert spa_res.status_code == 200
+        assert "BriefReady" in spa_res.text
+
+        api_404 = client.get("/api/does-not-exist")
+        assert api_404.status_code == 404
+        assert api_404.json() == {"detail": "Not found"}
+
+        traversal_res = client.get("/%2e%2e/.env")
+        assert "secret-value" not in traversal_res.text
+
+        api_res = client.post("/api/analyse", json={"text": "Need a portfolio site."})
+        assert api_res.status_code == 200
