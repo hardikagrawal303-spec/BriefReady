@@ -1,104 +1,151 @@
-import { useEffect, useRef, useState } from "react";
+import gsap from "gsap";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { analyseRequest } from "./api";
 import { HighlightedText } from "./components/HighlightedText";
 import { ItemRow } from "./components/ItemRow";
 import { formatBriefText, formatQuestionsText } from "./format";
 import { formatMaskSummary, maskSensitiveText } from "./masking";
-import { findQuoteSpan } from "./quoteMatch";
+import { findQuoteSpan, resolveQuoteAnnotations } from "./quoteMatch";
 import { SAMPLE_REQUEST } from "./sample";
 import {
-  CHECKLIST_SLOTS,
+  BRIEF_GROUPS,
   MAX_REQUEST_CHARS,
   PRIORITY_HEADINGS,
-  SLOT_LABELS,
-  STATUS_LABELS,
   type AnalyseResponse,
   type Exclusion,
   type Item,
-  type Priority,
+  type StatusFilter,
 } from "./types";
 
 type Phase = "idle" | "loading" | "error" | "ready";
 type CopyState = "idle" | "copied" | "failed";
+type MobileTab = "request" | "brief" | "questions";
 
 interface ActiveHighlight {
   key: string;
-  quote: string;
-  tone: "confirmed" | "unclear" | "excluded";
   version: number;
 }
 
-const ITEM_ORDER: Record<Item["label"], number> = {
-  confirmed: 0,
-  unclear: 1,
-  missing: 2,
-};
+const LOADING_MESSAGES = [
+  "Reading the request",
+  "Matching statements to the client's words",
+  "Looking for missing details",
+] as const;
 
-function slotSummary(items: Item[], slot: (typeof CHECKLIST_SLOTS)[number]): {
-  label: Item["label"];
-  text: string;
-  hasUserEdit: boolean;
-} {
-  const matching = items.filter((item) => item.slot === slot);
-  if (matching.length === 0) {
-    return { label: "missing", text: "Missing", hasUserEdit: false };
-  }
-  const hasUserEdit = matching.some((item) => item.source === "user");
-  const hasConfirmed = matching.some((item) => item.label === "confirmed");
-  const hasUnclear = matching.some((item) => item.label === "unclear");
-
-  if (hasConfirmed && hasUnclear) {
-    return { label: "unclear", text: "Confirmed and unclear", hasUserEdit };
-  }
-  if (hasConfirmed) {
-    return { label: "confirmed", text: STATUS_LABELS.confirmed, hasUserEdit };
-  }
-  if (hasUnclear) {
-    return { label: "unclear", text: STATUS_LABELS.unclear, hasUserEdit };
-  }
-  return { label: "missing", text: STATUS_LABELS.missing, hasUserEdit };
-}
+const SKELETON_GROUPS: Array<{ title: string; rows: number }> = [
+  { title: "Scope", rows: 3 },
+  { title: "Delivery", rows: 5 },
+  { title: "Commercial", rows: 1 },
+];
 
 export function App() {
   const [rawInput, setRawInput] = useState("");
   const [isSample, setIsSample] = useState(false);
-  const [isEditingRequest, setIsEditingRequest] = useState(true);
+  const [showStartScreen, setShowStartScreen] = useState(true);
   const [maskedText, setMaskedText] = useState("");
   const [maskSummary, setMaskSummary] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
+  const [loadingMessageIndex, setLoadingMessageIndex] = useState(0);
+  const [isTakingLong, setIsTakingLong] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [result, setResult] = useState<AnalyseResponse | null>(null);
-  const [activeHighlight, setActiveHighlight] = useState<ActiveHighlight | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [activeHighlight, setActiveHighlight] = useState<ActiveHighlight | null>(
+    null
+  );
+  const [mobileTab, setMobileTab] = useState<MobileTab>("brief");
   const [briefCopy, setBriefCopy] = useState<CopyState>("idle");
   const [questionsCopy, setQuestionsCopy] = useState<CopyState>("idle");
+  const [copiedQuestionId, setCopiedQuestionId] = useState<string | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const briefListRef = useRef<HTMLDivElement | null>(null);
+  const hasAnimatedResultsRef = useRef(false);
 
   useEffect(() => {
-    if (briefCopy === "idle") {
-      return;
-    }
-    const timer = window.setTimeout(() => setBriefCopy("idle"), 2400);
-    return () => window.clearTimeout(timer);
+    if (briefCopy === "idle") return;
+    const t = window.setTimeout(() => setBriefCopy("idle"), 2200);
+    return () => window.clearTimeout(t);
   }, [briefCopy]);
 
   useEffect(() => {
-    if (questionsCopy === "idle") {
-      return;
-    }
-    const timer = window.setTimeout(() => setQuestionsCopy("idle"), 2400);
-    return () => window.clearTimeout(timer);
+    if (questionsCopy === "idle") return;
+    const t = window.setTimeout(() => setQuestionsCopy("idle"), 2200);
+    return () => window.clearTimeout(t);
   }, [questionsCopy]);
+
+  useEffect(() => {
+    if (!copiedQuestionId) return;
+    const t = window.setTimeout(() => setCopiedQuestionId(null), 1800);
+    return () => window.clearTimeout(t);
+  }, [copiedQuestionId]);
 
   useEffect(() => {
     return () => abortRef.current?.abort();
   }, []);
 
-  const inputTrimmedLength = rawInput.trim().length;
+  // Rotate loading status every 3s and show slow-request notice after 10s.
+  useEffect(() => {
+    if (phase !== "loading") {
+      setLoadingMessageIndex(0);
+      setIsTakingLong(false);
+      return;
+    }
+
+    const rotateTimer = window.setInterval(() => {
+      setLoadingMessageIndex((prev) => (prev + 1) % LOADING_MESSAGES.length);
+    }, 3000);
+
+    const slowTimer = window.setTimeout(() => {
+      setIsTakingLong(true);
+    }, 10000);
+
+    return () => {
+      window.clearInterval(rotateTimer);
+      window.clearTimeout(slowTimer);
+    };
+  }, [phase]);
+
+  // GSAP stagger on brief rows when results arrive (< 0.4s total, respects reduced motion).
+  useEffect(() => {
+    if (phase !== "ready" || showStartScreen || !result || !briefListRef.current) {
+      return;
+    }
+    if (hasAnimatedResultsRef.current) {
+      return;
+    }
+    hasAnimatedResultsRef.current = true;
+
+    const prefersReduced = window.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    ).matches;
+    if (prefersReduced) {
+      return;
+    }
+
+    const container = briefListRef.current;
+    const ctx = gsap.context(() => {
+      gsap.from("[data-brief-row]", {
+        opacity: 0,
+        y: 8,
+        duration: 0.22,
+        stagger: { each: 0.016, amount: 0.16 },
+        ease: "power2.out",
+        clearProps: "opacity,transform",
+      });
+    }, container);
+
+    return () => ctx.revert();
+  }, [phase, showStartScreen, result]);
+
   const isOverLimit = rawInput.length > MAX_REQUEST_CHARS;
-  const canSubmit = inputTrimmedLength > 0 && !isOverLimit && phase !== "loading";
+  const canSubmit = rawInput.trim().length > 0 && !isOverLimit && phase !== "loading";
 
   async function runAnalysis(sourceText: string) {
+    if (phase === "loading") {
+      return;
+    }
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -107,17 +154,28 @@ export function App() {
       maskSensitiveText(sourceText);
     setMaskedText(nextMasked);
     setMaskSummary(formatMaskSummary(emailCount, phoneCount));
-    setIsEditingRequest(false);
+    setShowStartScreen(false);
+    setStatusFilter("all");
     setActiveHighlight(null);
     setErrorMessage(null);
+    setLoadingMessageIndex(0);
+    setIsTakingLong(false);
     setPhase("loading");
+    setMobileTab("brief");
+    hasAnimatedResultsRef.current = false;
 
     try {
       const data = await analyseRequest(nextMasked, controller.signal);
+      if (abortRef.current !== controller) {
+        return;
+      }
       setResult(data);
       setPhase("ready");
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
+      if (abortRef.current !== controller) {
         return;
       }
       const message =
@@ -129,11 +187,21 @@ export function App() {
     }
   }
 
+  function handleCancelAnalysis() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setPhase("idle");
+    setLoadingMessageIndex(0);
+    setIsTakingLong(false);
+    setErrorMessage(null);
+    setActiveHighlight(null);
+    setShowStartScreen(true);
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  }
+
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (!canSubmit) {
-      return;
-    }
+    if (!canSubmit) return;
     void runAnalysis(rawInput);
   }
 
@@ -141,7 +209,6 @@ export function App() {
     setRawInput(SAMPLE_REQUEST);
     setIsSample(true);
     setErrorMessage(null);
-    setIsEditingRequest(true);
     textareaRef.current?.focus();
   }
 
@@ -152,188 +219,246 @@ export function App() {
     setMaskedText("");
     setMaskSummary(null);
     setResult(null);
+    setStatusFilter("all");
     setActiveHighlight(null);
     setErrorMessage(null);
     setPhase("idle");
-    setIsEditingRequest(true);
-    textareaRef.current?.focus();
+    setShowStartScreen(true);
+    hasAnimatedResultsRef.current = false;
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
   }
 
   function handleEditRequest() {
-    setIsEditingRequest(true);
+    setShowStartScreen(true);
     setActiveHighlight(null);
     window.setTimeout(() => textareaRef.current?.focus(), 0);
   }
 
-  function handleSelectItemQuote(item: Item) {
-    if (!item.quote || item.source === "user") {
-      return;
-    }
+  function toggleHighlight(key: string) {
     setActiveHighlight((prev) => {
-      const key = `item:${item.id}`;
       if (prev && prev.key === key) {
         return null;
       }
-      return {
-        key,
-        quote: item.quote ?? "",
-        tone: item.label === "confirmed" ? "confirmed" : "unclear",
-        version: (prev?.version ?? 0) + 1,
-      };
+      return { key, version: (prev?.version ?? 0) + 1 };
     });
+    if (window.innerWidth < 1000) {
+      setMobileTab("request");
+    }
   }
 
-  function handleSelectExclusionQuote(exclusion: Exclusion, index: number) {
+  function handleSelectItemQuote(item: Item) {
+    if (!item.quote || item.source === "user") return;
+    toggleHighlight(`item:${item.id}`);
+  }
+
+  function handleSelectExclusionQuote(_exclusion: Exclusion, index: number) {
+    toggleHighlight(`exclusion:${index}`);
+  }
+
+  function handleSelectAnnotation(key: string) {
     setActiveHighlight((prev) => {
-      const key = `exclusion:${index}`;
       if (prev && prev.key === key) {
         return null;
       }
-      return {
-        key,
-        quote: exclusion.quote,
-        tone: "excluded",
-        version: (prev?.version ?? 0) + 1,
-      };
+      return { key, version: (prev?.version ?? 0) + 1 };
     });
+    if (key.startsWith("item:")) {
+      const id = key.slice("item:".length);
+      document
+        .getElementById(`brief-item-${id}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else if (key.startsWith("exclusion:")) {
+      const idx = key.slice("exclusion:".length);
+      document
+        .getElementById(`brief-exclusion-${idx}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
   }
 
   function handleSaveEdit(itemId: string, newText: string) {
     setResult((prev) => {
-      if (!prev) {
-        return prev;
-      }
-      const nextItems = prev.items.map((item) => {
-        if (item.id !== itemId) {
-          return item;
-        }
-        return {
-          ...item,
-          text: newText,
-          label: "unclear" as const,
-          quote: null,
-          source: "user" as const,
-        };
-      });
-      return { ...prev, items: nextItems };
+      if (!prev) return prev;
+      return {
+        ...prev,
+        items: prev.items.map((item) =>
+          item.id === itemId
+            ? {
+                ...item,
+                text: newText,
+                label: "unclear" as const,
+                quote: null,
+                source: "user" as const,
+              }
+            : item
+        ),
+      };
     });
     setActiveHighlight((prev) =>
       prev?.key === `item:${itemId}` ? null : prev
     );
   }
 
-  function handleJumpToSlot(slot: (typeof CHECKLIST_SLOTS)[number]) {
-    if (!result) {
-      return;
-    }
-    const target = result.items.find((item) => item.slot === slot);
-    if (!target) {
-      return;
-    }
-    const element = document.getElementById(`brief-item-${target.id}`);
-    element?.scrollIntoView({ behavior: "smooth", block: "center" });
+  function handleToggleFilter(next: Exclude<StatusFilter, "all">) {
+    setStatusFilter((prev) => (prev === next ? "all" : next));
   }
 
   async function copyText(
     text: string,
-    setStatus: (status: CopyState) => void
+    onDone: (state: CopyState) => void
   ) {
     try {
       await navigator.clipboard.writeText(text);
-      setStatus("copied");
+      onDone("copied");
     } catch {
-      setStatus("failed");
+      onDone("failed");
     }
   }
 
-  const orderedItems = result
-    ? [...result.items].sort((a, b) => ITEM_ORDER[a.label] - ITEM_ORDER[b.label])
-    : [];
+  async function copySingleQuestion(questionId: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedQuestionId(questionId);
+    } catch {
+      setCopiedQuestionId(null);
+    }
+  }
 
-  const confirmedCount = orderedItems.filter((i) => i.label === "confirmed").length;
-  const unclearCount = orderedItems.filter((i) => i.label === "unclear").length;
-  const missingCount = orderedItems.filter((i) => i.label === "missing").length;
-  const excludedCount = result?.exclusions.length ?? 0;
+  const annotations = useMemo(() => {
+    if (!result || !maskedText) return [];
+    const candidates: Array<{
+      key: string;
+      quote: string | null;
+      tone: "confirmed" | "unclear" | "excluded";
+    }> = [];
+
+    for (const item of result.items) {
+      if (item.source === "user" || !item.quote || item.label === "missing") {
+        continue;
+      }
+      candidates.push({
+        key: `item:${item.id}`,
+        quote: item.quote,
+        tone: item.label === "confirmed" ? "confirmed" : "unclear",
+      });
+    }
+
+    result.exclusions.forEach((exclusion, index) => {
+      candidates.push({
+        key: `exclusion:${index}`,
+        quote: exclusion.quote,
+        tone: "excluded",
+      });
+    });
+
+    return resolveQuoteAnnotations(
+      candidates,
+      maskedText,
+      activeHighlight?.key ?? null
+    );
+  }, [result, maskedText, activeHighlight?.key]);
+
+  const counts = useMemo(() => {
+    const items = result?.items ?? [];
+    return {
+      confirmed: items.filter((i) => i.label === "confirmed").length,
+      unclear: items.filter((i) => i.label === "unclear").length,
+      missing: items.filter((i) => i.label === "missing").length,
+      excluded: result?.exclusions.length ?? 0,
+    };
+  }, [result]);
+
+  const totalCount =
+    counts.confirmed + counts.unclear + counts.missing + counts.excluded;
+
+  const hasResult = phase === "ready" && result !== null;
 
   return (
-    <div className="page">
+    <div className="app-shell">
       <header className="topbar">
-        <div className="topbar__inner">
-          <div className="brand">
-            <h1 className="brand__name">BriefReady</h1>
-            <p className="brand__tagline">
-              Turn one client request into a reviewable brief.
-            </p>
-          </div>
-
-          {phase === "ready" && result && (
-            <div className="topbar__actions">
-              {isSample && <span className="sample-tag">Sample</span>}
-              <button
-                type="button"
-                className="btn btn--secondary"
-                onClick={() =>
-                  void copyText(
-                    formatBriefText(result.items, result.exclusions, isSample),
-                    setBriefCopy
-                  )
-                }
-              >
-                {briefCopy === "copied"
-                  ? "Brief copied"
-                  : briefCopy === "failed"
-                    ? "Could not copy"
-                    : "Copy brief"}
-              </button>
-              <button
-                type="button"
-                className="btn btn--secondary"
-                onClick={() =>
-                  void copyText(
-                    formatQuestionsText(result.questions, isSample),
-                    setQuestionsCopy
-                  )
-                }
-              >
-                {questionsCopy === "copied"
-                  ? "Questions copied"
-                  : questionsCopy === "failed"
-                    ? "Could not copy"
-                    : "Copy questions"}
-              </button>
-            </div>
+        <div className="topbar__left">
+          <span className="logo-mark" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <rect
+                x="2.5"
+                y="2.5"
+                width="19"
+                height="19"
+                rx="4.5"
+                fill="#2457E6"
+              />
+              <path
+                d="M7.5 9h9M7.5 13h5.5M14.5 14.5l1.6 1.6 3-3.2"
+                stroke="#FFFFFF"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </span>
+          <span className="brand-name">BriefReady</span>
+          {isSample && !showStartScreen && (
+            <span className="sample-badge sample-badge--dark">Sample</span>
           )}
+        </div>
+
+        <div className="topbar__right">
+          <button
+            type="button"
+            className="btn btn--topbar-secondary"
+            disabled={!hasResult}
+            onClick={() =>
+              result &&
+              void copyText(
+                formatQuestionsText(result.questions, isSample),
+                setQuestionsCopy
+              )
+            }
+          >
+            {questionsCopy === "copied"
+              ? "Questions copied"
+              : questionsCopy === "failed"
+                ? "Copy failed"
+                : "Copy questions"}
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={!hasResult}
+            onClick={() =>
+              result &&
+              void copyText(
+                formatBriefText(result.items, result.exclusions, isSample),
+                setBriefCopy
+              )
+            }
+          >
+            {briefCopy === "copied"
+              ? "Brief copied"
+              : briefCopy === "failed"
+                ? "Copy failed"
+                : "Copy brief"}
+          </button>
         </div>
       </header>
 
-      <main className="workspace">
-        <section className="pane-request" aria-label="Client request">
-          <div className="surface">
-            <div className="pane-header">
-              <div className="pane-header__title-group">
-                <h2 className="section-title">Client request</h2>
-                {isSample && <span className="sample-tag">Sample</span>}
+      {showStartScreen ? (
+        <main className="start-screen">
+          <div className="start-wrap">
+            <div className="sheet-glow" aria-hidden="true" />
+            <div className="start-sheet">
+              <div className="start-sheet__head">
+                <h1 className="start-heading">What did the client ask for?</h1>
+                {isSample && <span className="sample-badge">Sample</span>}
               </div>
-              {!isEditingRequest && phase !== "loading" && (
-                <button
-                  type="button"
-                  className="text-btn"
-                  onClick={handleEditRequest}
-                >
-                  Edit request
-                </button>
-              )}
-            </div>
 
-            {isEditingRequest ? (
-              <form className="request-form" onSubmit={handleSubmit}>
+              <form className="start-form" onSubmit={handleSubmit}>
                 <label className="sr-only" htmlFor="client-request-input">
                   Paste client project request
                 </label>
                 <textarea
                   ref={textareaRef}
                   id="client-request-input"
-                  className="request-textarea"
+                  className="start-textarea"
                   value={rawInput}
                   onChange={(event) => {
                     setRawInput(event.target.value);
@@ -341,15 +466,15 @@ export function App() {
                       setIsSample(false);
                     }
                   }}
-                  placeholder="Paste the client's email, message, or project request here."
+                  placeholder="Paste the client's email, message, or brief notes here."
                   maxLength={MAX_REQUEST_CHARS}
-                  rows={11}
+                  rows={10}
                 />
 
-                <div className="request-meta">
-                  <p className="privacy-note">
+                <div className="start-meta">
+                  <span className="privacy-note">
                     Emails and phone numbers are masked in your browser before sending.
-                  </p>
+                  </span>
                   <span
                     className={
                       rawInput.length >= MAX_REQUEST_CHARS
@@ -357,11 +482,12 @@ export function App() {
                         : "char-count"
                     }
                   >
-                    {rawInput.length.toLocaleString()} / {MAX_REQUEST_CHARS.toLocaleString()}
+                    {rawInput.length.toLocaleString()} /{" "}
+                    {MAX_REQUEST_CHARS.toLocaleString()}
                   </span>
                 </div>
 
-                <div className="form-actions">
+                <div className="start-actions">
                   <button
                     type="submit"
                     className="btn btn--primary"
@@ -387,313 +513,443 @@ export function App() {
                   )}
                 </div>
               </form>
-            ) : (
-              <div className="request-preview">
-                <HighlightedText
-                  text={maskedText}
-                  activeQuote={activeHighlight?.quote ?? null}
-                  highlightTone={activeHighlight?.tone ?? null}
-                  highlightVersion={activeHighlight?.version ?? 0}
-                />
-                {maskSummary && (
-                  <p className="mask-note" role="status">
-                    {maskSummary}
-                  </p>
-                )}
-                {activeHighlight && (
-                  <button
-                    type="button"
-                    className="text-btn"
-                    onClick={() => setActiveHighlight(null)}
-                  >
-                    Clear highlight
-                  </button>
-                )}
-              </div>
-            )}
+            </div>
           </div>
-        </section>
+        </main>
+      ) : (
+        <div className="workspace-wrap">
+          <div className="mobile-tabs" role="tablist" aria-label="Review views">
+            {(
+              [
+                { id: "request", label: "Request" },
+                { id: "brief", label: "Brief" },
+                { id: "questions", label: "Questions" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={mobileTab === tab.id}
+                className={
+                  mobileTab === tab.id
+                    ? "mobile-tab mobile-tab--active"
+                    : "mobile-tab"
+                }
+                onClick={() => setMobileTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
 
-        <section className="pane-review" aria-label="Brief review">
-          <div className="surface surface--sheet">
-            {phase === "idle" && (
-              <div className="empty-state">
-                <h2 className="section-title">Brief review</h2>
-                <p className="empty-state__lead">
-                  Paste a client request on the left and select{" "}
-                  <strong>Review request</strong> to separate confirmed quotes from
-                  unclear wording, missing details, and exclusions.
-                </p>
-
-                <div className="empty-statuses">
-                  <div className="empty-statuses__row">
-                    <span className="status-label status-label--confirmed">
-                      Confirmed
-                    </span>
-                    <span className="empty-statuses__desc">
-                      Exact client wording verified against the request.
-                    </span>
+          <main className="columns">
+            {/* Left 34%: Document sheet */}
+            <section
+              className={`col-wrap col-wrap--request ${
+                mobileTab === "request" ? "is-mobile-visible" : ""
+              }`}
+              aria-label="Client request"
+            >
+              <div className="sheet-glow sheet-glow--col" aria-hidden="true" />
+              <div className="col-card col-card--scroll">
+                <div className="col-header">
+                  <div className="col-header__title-group">
+                    <h2 className="col-title">Client request</h2>
+                    {isSample && <span className="sample-badge">Sample</span>}
                   </div>
-                  <div className="empty-statuses__row">
-                    <span className="status-label status-label--unclear">
-                      Unclear
-                    </span>
-                    <span className="empty-statuses__desc">
-                      Vague terms, negated wording, unverified quotes, or edits you add.
-                    </span>
-                  </div>
-                  <div className="empty-statuses__row">
-                    <span className="status-label status-label--missing">
-                      Missing
-                    </span>
-                    <span className="empty-statuses__desc">
-                      Checklist details not mentioned in the request.
-                    </span>
-                  </div>
-                  <div className="empty-statuses__row">
-                    <span className="status-label status-label--excluded">
-                      Excluded
-                    </span>
-                    <span className="empty-statuses__desc">
-                      Things the client explicitly says they do not want.
-                    </span>
+                  <div className="col-header__actions">
+                    {activeHighlight && (
+                      <button
+                        type="button"
+                        className="text-btn"
+                        onClick={() => setActiveHighlight(null)}
+                      >
+                        Clear highlight
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="text-btn"
+                      disabled={phase === "loading"}
+                      onClick={handleEditRequest}
+                    >
+                      Edit request
+                    </button>
                   </div>
                 </div>
 
-                <div className="sheet-divider" />
-
-                <h3 className="subsection-title">Checklist covered</h3>
-                <ul className="checklist-preview">
-                  {CHECKLIST_SLOTS.map((slot) => (
-                    <li key={slot} className="checklist-preview__item">
-                      {SLOT_LABELS[slot]}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {phase === "loading" && (
-              <div className="state-block" role="status" aria-live="polite">
-                <h2 className="section-title">Reviewing request</h2>
-                <p className="state-block__body">
-                  Checking your masked request against the ten checklist slots, verifying
-                  every quote, and preparing questions for anything unclear or missing.
-                </p>
-              </div>
-            )}
-
-            {phase === "error" && (
-              <div className="state-block state-block--error" role="alert">
-                <h2 className="section-title">Could not complete review</h2>
-                <p className="state-block__body">{errorMessage}</p>
-                <p className="state-block__hint">
-                  Your request text has been kept. You can retry now or edit it first.
-                </p>
-                <div className="form-actions">
-                  <button
-                    type="button"
-                    className="btn btn--primary"
-                    onClick={() => void runAnalysis(rawInput)}
-                  >
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--secondary"
-                    onClick={handleEditRequest}
-                  >
-                    Edit request
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {phase === "ready" && result && (
-              <>
-                <div className="sheet-section">
-                  <div className="pane-header">
-                    <div className="pane-header__title-group">
-                      <h2 className="section-title">Brief</h2>
-                      {isSample && <span className="sample-tag">Sample</span>}
-                    </div>
-                    <p className="summary-line">
-                      {confirmedCount} confirmed · {unclearCount} unclear ·{" "}
-                      {missingCount} missing · {excludedCount} excluded
+                <div
+                  className={
+                    phase === "loading"
+                      ? "col-body col-body--sheet col-body--scanning"
+                      : "col-body col-body--sheet"
+                  }
+                >
+                  <HighlightedText
+                    text={maskedText}
+                    annotations={phase === "loading" ? [] : annotations}
+                    activeKey={phase === "loading" ? null : (activeHighlight?.key ?? null)}
+                    highlightVersion={activeHighlight?.version ?? 0}
+                    onSelectAnnotation={handleSelectAnnotation}
+                  />
+                  {maskSummary && (
+                    <p className="mask-note" role="status">
+                      {maskSummary}
                     </p>
-                  </div>
-
-                  <div className="rows">
-                    {orderedItems.map((item) => {
-                      const hasVerifiedQuote =
-                        item.quote !== null &&
-                        findQuoteSpan(item.quote, maskedText) !== null;
-                      return (
-                        <ItemRow
-                          key={item.id}
-                          item={item}
-                          isActive={activeHighlight?.key === `item:${item.id}`}
-                          hasVerifiedQuote={hasVerifiedQuote}
-                          onSelectQuote={handleSelectItemQuote}
-                          onSaveEdit={handleSaveEdit}
-                        />
-                      );
-                    })}
-                  </div>
+                  )}
                 </div>
+              </div>
+            </section>
 
-                {result.exclusions.length > 0 && (
-                  <div className="sheet-section">
-                    <div className="pane-header">
-                      <h2 className="section-title">Excluded</h2>
-                      <p className="summary-line">
-                        Explicitly ruled out in the request
-                      </p>
+            {/* Middle 44%: Segmented filter bar + Grouped brief */}
+            <section
+              className={`col-wrap col-wrap--brief ${
+                mobileTab === "brief" ? "is-mobile-visible" : ""
+              }`}
+              aria-label="Brief"
+            >
+              <div className="col-card col-card--flex">
+                {phase === "ready" && result && (
+                  <div className="filter-bar-wrap">
+                    <div
+                      className="segmented-bar"
+                      role="group"
+                      aria-label="Filter brief by status"
+                    >
+                      {(
+                        [
+                          { key: "confirmed", label: "Confirmed", count: counts.confirmed },
+                          { key: "unclear", label: "Unclear", count: counts.unclear },
+                          { key: "missing", label: "Missing", count: counts.missing },
+                          { key: "excluded", label: "Excluded", count: counts.excluded },
+                        ] as const
+                      ).map((seg) => {
+                        const isPressed = statusFilter === seg.key;
+                        return (
+                          <button
+                            key={seg.key}
+                            type="button"
+                            className={`segment segment--${seg.key} ${
+                              isPressed ? "segment--active" : ""
+                            }`}
+                            style={{
+                              flexGrow: Math.max(seg.count, totalCount > 0 ? 1 : 1),
+                            }}
+                            aria-pressed={isPressed}
+                            onClick={() => handleToggleFilter(seg.key)}
+                          >
+                            <span
+                              className={`status-dot status-dot--${seg.key}`}
+                              aria-hidden="true"
+                            />
+                            <span className="segment__count">{seg.count}</span>
+                            <span className="segment__label">{seg.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                    <div className="rows">
-                      {result.exclusions.map((exclusion, index) => {
-                        const key = `exclusion:${index}`;
-                        const isActive = activeHighlight?.key === key;
-                        const canHighlight =
-                          findQuoteSpan(exclusion.quote, maskedText) !== null;
+                    {statusFilter !== "all" && (
+                      <button
+                        type="button"
+                        className="text-btn filter-clear"
+                        onClick={() => setStatusFilter("all")}
+                      >
+                        Show all
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div ref={briefListRef} className="col-scroll-inner">
+                  {phase === "loading" && (
+                    <div className="loading-panel">
+                      <div className="loading-banner">
+                        <div className="loading-banner__main">
+                          <span className="spinner" aria-hidden="true" />
+                          <div
+                            className="loading-banner__copy"
+                            role="status"
+                            aria-live="polite"
+                            aria-atomic="true"
+                          >
+                            <p className="loading-banner__title">
+                              Reviewing your request
+                            </p>
+                            <p className="loading-banner__step">
+                              {LOADING_MESSAGES[loadingMessageIndex]}
+                            </p>
+                            {isTakingLong && (
+                              <p className="loading-banner__slow">
+                                This is taking longer than usual. Please keep this
+                                tab open.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn--secondary btn--compact"
+                          onClick={handleCancelAnalysis}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+
+                      <div className="skeleton-groups" aria-hidden="true">
+                        {SKELETON_GROUPS.map((group) => (
+                          <div key={group.title} className="brief-group">
+                            <div className="brief-group__title">{group.title}</div>
+                            <div className="brief-group__rows">
+                              {Array.from({ length: group.rows }).map((_, idx) => (
+                                <div key={idx} className="skeleton-row">
+                                  <span className="skeleton-bar skeleton-bar--slot" />
+                                  <span
+                                    className="skeleton-bar skeleton-bar--value"
+                                    style={{
+                                      width: `${68 - ((idx * 13) % 28)}%`,
+                                    }}
+                                  />
+                                  <span className="skeleton-bar skeleton-bar--status" />
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {phase === "error" && (
+                    <div className="state-view state-view--error" role="alert">
+                      <h2 className="col-title">Could not complete review</h2>
+                      <p className="state-view__text">{errorMessage}</p>
+                      <p className="state-view__hint">
+                        Your pasted text is still saved on the left.
+                      </p>
+                      <div className="state-actions">
+                        <button
+                          type="button"
+                          className="btn btn--primary"
+                          onClick={() => void runAnalysis(rawInput)}
+                        >
+                          Try again
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--secondary"
+                          onClick={handleEditRequest}
+                        >
+                          Edit request
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {phase === "ready" && result && (
+                    <div className="brief-groups">
+                      {BRIEF_GROUPS.map((group) => {
+                        if (statusFilter === "excluded") return null;
+                        const groupItems = result.items.filter(
+                          (item) =>
+                            group.slots.includes(item.slot) &&
+                            (statusFilter === "all" || item.label === statusFilter)
+                        );
+                        if (groupItems.length === 0) return null;
 
                         return (
-                          <div
-                            key={`${exclusion.quote}-${index}`}
-                            className={
-                              isActive ? "review-row review-row--active" : "review-row"
-                            }
-                          >
-                            <div className="review-row__main">
-                              <div className="review-row__meta">
-                                <span className="status-label status-label--excluded">
-                                  Excluded
-                                </span>
-                              </div>
-                              {canHighlight ? (
-                                <button
-                                  type="button"
-                                  className="quote-trigger"
-                                  aria-pressed={isActive}
-                                  onClick={() =>
-                                    handleSelectExclusionQuote(exclusion, index)
-                                  }
-                                >
-                                  <span className="review-row__text review-row__text--serif">
-                                    {exclusion.text}
-                                  </span>
-                                  <span className="quote-trigger__hint">
-                                    {isActive
-                                      ? "Highlighted in request"
-                                      : "Highlight quote in request"}
-                                  </span>
-                                </button>
-                              ) : (
-                                <p className="review-row__text review-row__text--serif">
-                                  {exclusion.text}
-                                </p>
-                              )}
+                          <div key={group.id} className="brief-group">
+                            <h3 className="brief-group__title">{group.title}</h3>
+                            <div className="brief-group__rows">
+                              {groupItems.map((item) => {
+                                const hasVerifiedQuote =
+                                  item.quote !== null &&
+                                  findQuoteSpan(item.quote, maskedText) !== null;
+                                return (
+                                  <ItemRow
+                                    key={item.id}
+                                    item={item}
+                                    isActive={
+                                      activeHighlight?.key === `item:${item.id}`
+                                    }
+                                    hasVerifiedQuote={hasVerifiedQuote}
+                                    onSelectQuote={handleSelectItemQuote}
+                                    onSaveEdit={handleSaveEdit}
+                                  />
+                                );
+                              })}
                             </div>
                           </div>
                         );
                       })}
+
+                      {(statusFilter === "all" || statusFilter === "excluded") &&
+                        result.exclusions.length > 0 && (
+                          <div className="brief-group">
+                            <h3 className="brief-group__title">Exclusions</h3>
+                            <div className="brief-group__rows">
+                              {result.exclusions.map((exclusion, index) => {
+                                const key = `exclusion:${index}`;
+                                const isActive = activeHighlight?.key === key;
+                                const canHighlight =
+                                  findQuoteSpan(exclusion.quote, maskedText) !==
+                                  null;
+                                return (
+                                  <div
+                                    key={`${exclusion.quote}-${index}`}
+                                    id={`brief-exclusion-${index}`}
+                                    className={
+                                      isActive
+                                        ? "brief-row brief-row--active"
+                                        : "brief-row"
+                                    }
+                                    data-brief-row=""
+                                  >
+                                    <span className="brief-row__slot">Excluded</span>
+                                    <div className="brief-row__value">
+                                      {canHighlight ? (
+                                        <button
+                                          type="button"
+                                          className="brief-row__quote-btn"
+                                          aria-pressed={isActive}
+                                          onClick={() =>
+                                            handleSelectExclusionQuote(
+                                              exclusion,
+                                              index
+                                            )
+                                          }
+                                        >
+                                          <span className="brief-row__text brief-row__text--serif">
+                                            {exclusion.text}
+                                          </span>
+                                        </button>
+                                      ) : (
+                                        <span className="brief-row__text brief-row__text--serif">
+                                          {exclusion.text}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="status-pill status-pill--excluded">
+                                      <span
+                                        className="status-dot status-dot--excluded"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Excluded</span>
+                                    </span>
+                                    <span className="edit-spacer" aria-hidden="true" />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                      {statusFilter === "excluded" &&
+                        result.exclusions.length === 0 && (
+                          <div className="state-view">
+                            <p className="state-view__text">
+                              No exclusions were found in this request.
+                            </p>
+                          </div>
+                        )}
                     </div>
-                  </div>
-                )}
-
-                <div className="sheet-section">
-                  <div className="pane-header">
-                    <h2 className="section-title">Deliverables checklist</h2>
-                    <p className="summary-line">10 core brief slots</p>
-                  </div>
-                  <ul className="checklist">
-                    {CHECKLIST_SLOTS.map((slot) => {
-                      const summary = slotSummary(result.items, slot);
-                      return (
-                        <li key={slot} className="checklist__row">
-                          <button
-                            type="button"
-                            className="checklist__button"
-                            onClick={() => handleJumpToSlot(slot)}
-                          >
-                            <span className="checklist__slot">
-                              {SLOT_LABELS[slot]}
-                            </span>
-                            <span className="checklist__status-group">
-                              {summary.hasUserEdit && (
-                                <span className="user-tag">Added by you</span>
-                              )}
-                              <span
-                                className={`status-label status-label--${summary.label}`}
-                              >
-                                {summary.text}
-                              </span>
-                            </span>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-
-                <div className="sheet-section sheet-section--last">
-                  <div className="pane-header">
-                    <h2 className="section-title">Client questions</h2>
-                    <button
-                      type="button"
-                      className="text-btn"
-                      onClick={() =>
-                        void copyText(
-                          formatQuestionsText(result.questions, isSample),
-                          setQuestionsCopy
-                        )
-                      }
-                    >
-                      {questionsCopy === "copied"
-                        ? "Questions copied"
-                        : questionsCopy === "failed"
-                          ? "Could not copy"
-                          : "Copy questions"}
-                    </button>
-                  </div>
-
-                  {result.questions.length === 0 ? (
-                    <p className="empty-state__lead">
-                      No open questions remain for this request.
-                    </p>
-                  ) : (
-                    ([1, 2, 3] as Priority[]).map((priority) => {
-                      const group = result.questions.filter(
-                        (question) => question.priority === priority
-                      );
-                      if (group.length === 0) {
-                        return null;
-                      }
-                      return (
-                        <div key={priority} className="question-group">
-                          <h3 className="question-group__title">
-                            {PRIORITY_HEADINGS[priority]}
-                          </h3>
-                          <ol className="question-list">
-                            {group.map((question) => (
-                              <li
-                                key={question.item_id}
-                                className="question-list__item"
-                              >
-                                {question.text}
-                              </li>
-                            ))}
-                          </ol>
-                        </div>
-                      );
-                    })
                   )}
                 </div>
-              </>
-            )}
-          </div>
-        </section>
-      </main>
+              </div>
+            </section>
+
+            {/* Right 22%: Ask the client */}
+            <section
+              className={`col-wrap col-wrap--questions ${
+                mobileTab === "questions" ? "is-mobile-visible" : ""
+              }`}
+              aria-label="Ask the client"
+            >
+              <div className="col-card col-card--scroll">
+                <div className="col-header">
+                  <h2 className="col-title">Ask the client</h2>
+                  {hasResult && result.questions.length > 0 && (
+                    <span className="col-count">{result.questions.length}</span>
+                  )}
+                </div>
+
+                <div className="col-body">
+                  {phase === "loading" && (
+                    <div className="skeleton-questions" aria-hidden="true">
+                      {Array.from({ length: 5 }).map((_, idx) => (
+                        <div key={idx} className="skeleton-ask">
+                          <span className="skeleton-bar skeleton-bar--num" />
+                          <div className="skeleton-ask__body">
+                            <span className="skeleton-bar skeleton-bar--prio" />
+                            <span className="skeleton-bar skeleton-bar--line" />
+                            <span
+                              className="skeleton-bar skeleton-bar--line"
+                              style={{ width: `${72 - ((idx * 9) % 24)}%` }}
+                            />
+                          </div>
+                          <span className="skeleton-bar skeleton-bar--copy" />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {phase === "error" && (
+                    <p className="state-view__text">
+                      Questions appear once the request review succeeds.
+                    </p>
+                  )}
+
+                  {phase === "ready" && result && (
+                    result.questions.length === 0 ? (
+                      <p className="state-view__text">
+                        No open questions remain for this request.
+                      </p>
+                    ) : (
+                      <ol className="ask-list">
+                        {result.questions.map((question, index) => {
+                          const isCopied = copiedQuestionId === question.item_id;
+                          return (
+                            <li key={question.item_id} className="ask-item">
+                              <span className="ask-item__num">{index + 1}</span>
+                              <div className="ask-item__body">
+                                <span
+                                  className={`prio-label prio-label--${question.priority}`}
+                                >
+                                  Priority {question.priority} ·{" "}
+                                  {PRIORITY_HEADINGS[question.priority]}
+                                </span>
+                                <p className="ask-item__text">{question.text}</p>
+                              </div>
+                              <button
+                                type="button"
+                                className={
+                                  isCopied
+                                    ? "copy-mini copy-mini--done"
+                                    : "copy-mini"
+                                }
+                                onClick={() =>
+                                  void copySingleQuestion(
+                                    question.item_id,
+                                    question.text
+                                  )
+                                }
+                                aria-label={`Copy question ${index + 1}`}
+                                title={isCopied ? "Copied" : "Copy question"}
+                              >
+                                {isCopied ? "Copied" : "Copy"}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )
+                  )}
+                </div>
+              </div>
+            </section>
+          </main>
+        </div>
+      )}
     </div>
   );
 }

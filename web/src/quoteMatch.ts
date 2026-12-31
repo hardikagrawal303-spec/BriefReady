@@ -3,7 +3,21 @@ export interface QuoteSpan {
   end: number;
 }
 
+export interface QuoteAnnotation {
+  key: string;
+  quote: string;
+  tone: "confirmed" | "unclear" | "excluded";
+  start: number;
+  end: number;
+}
+
 const MIN_QUOTE_LENGTH = 2;
+
+const TONE_PRIORITY: Record<QuoteAnnotation["tone"], number> = {
+  excluded: 3,
+  confirmed: 2,
+  unclear: 1,
+};
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -45,4 +59,63 @@ export function findQuoteSpan(
     start: match.index,
     end: match.index + match[0].length,
   };
+}
+
+/**
+ * Resolves verified quote annotations into a non-overlapping sorted list.
+ * The currently selected quote always wins any overlap so its full highlight renders.
+ */
+export function resolveQuoteAnnotations(
+  candidates: Array<{
+    key: string;
+    quote: string | null | undefined;
+    tone: "confirmed" | "unclear" | "excluded";
+  }>,
+  sourceText: string,
+  activeKey: string | null
+): QuoteAnnotation[] {
+  const matched: QuoteAnnotation[] = [];
+
+  for (const candidate of candidates) {
+    const span = findQuoteSpan(candidate.quote, sourceText);
+    if (!span || !candidate.quote) {
+      continue;
+    }
+    matched.push({
+      key: candidate.key,
+      quote: candidate.quote,
+      tone: candidate.tone,
+      start: span.start,
+      end: span.end,
+    });
+  }
+
+  matched.sort((a, b) => {
+    const aActive = a.key === activeKey ? 1 : 0;
+    const bActive = b.key === activeKey ? 1 : 0;
+    if (aActive !== bActive) {
+      return bActive - aActive;
+    }
+    const prioDiff = TONE_PRIORITY[b.tone] - TONE_PRIORITY[a.tone];
+    if (prioDiff !== 0) {
+      return prioDiff;
+    }
+    const lenDiff = b.end - b.start - (a.end - a.start);
+    if (lenDiff !== 0) {
+      return lenDiff;
+    }
+    return a.start - b.start;
+  });
+
+  const accepted: QuoteAnnotation[] = [];
+  for (const item of matched) {
+    const overlaps = accepted.some(
+      (existing) => item.start < existing.end && item.end > existing.start
+    );
+    if (!overlaps) {
+      accepted.push(item);
+    }
+  }
+
+  return accepted.sort((a, b) => a.start - b.start);
 }

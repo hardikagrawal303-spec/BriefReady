@@ -1,7 +1,7 @@
 import {
   CHECKLIST_SLOTS,
   PRIORITY_HEADINGS,
-  SLOT_LABELS,
+  SLOT_FULL_LABELS,
   STATUS_LABELS,
   type Exclusion,
   type Item,
@@ -31,7 +31,7 @@ export function formatBriefText(
     }
     lines.push(group.title);
     for (const item of groupItems) {
-      const slotName = SLOT_LABELS[item.slot];
+      const slotName = SLOT_FULL_LABELS[item.slot];
       if (item.source === "user") {
         lines.push(`- ${slotName}: ${item.text} (Added by you)`);
       } else if (item.quote) {
@@ -61,7 +61,7 @@ export function formatBriefText(
           : STATUS_LABELS[item.label]
       )
       .join(", ");
-    lines.push(`- ${SLOT_LABELS[slot]}: ${statuses || "Missing"}`);
+    lines.push(`- ${SLOT_FULL_LABELS[slot]}: ${statuses || "Missing"}`);
   }
 
   return lines.join("\n").trim();
@@ -83,7 +83,7 @@ export function formatQuestionsText(
     if (group.length === 0) {
       continue;
     }
-    lines.push(PRIORITY_HEADINGS[priority]);
+    lines.push(`Priority ${priority} — ${PRIORITY_HEADINGS[priority]}`);
     for (const question of group) {
       lines.push(`${number}. ${question.text}`);
       number += 1;
