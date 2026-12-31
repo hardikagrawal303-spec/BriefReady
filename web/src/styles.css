@@ -613,6 +613,7 @@ textarea {
 .segmented-bar {
   flex: 1 1 auto;
   display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -621,10 +622,10 @@ textarea {
 }
 
 .segment {
-  flex: 1 1 0;
+  flex: 1 0 auto;
   min-width: 0;
   height: 36px;
-  padding: 0 8px;
+  padding: 0 12px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -637,7 +638,6 @@ textarea {
   color: var(--text-secondary);
   cursor: pointer;
   white-space: nowrap;
-  overflow: hidden;
   transition: background-color 140ms ease, color 140ms ease;
 }
 
@@ -657,8 +657,7 @@ textarea {
 }
 
 .segment__label {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .segment--active {
@@ -806,13 +805,14 @@ textarea {
 .brief-row__value {
   min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
 }
 
 .brief-row__quote-btn {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   max-width: 100%;
   min-width: 0;
   padding: 2px 4px;
@@ -830,10 +830,11 @@ textarea {
 
 .brief-row__text {
   font-size: 13.5px;
+  line-height: 1.45;
   color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .brief-row__text--serif {
@@ -941,18 +942,34 @@ textarea {
   gap: 4px;
 }
 
-.prio-label {
+.prio-tag {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
   font-size: 11px;
-  font-weight: 500;
-  color: var(--text-muted);
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid transparent;
 }
 
-.prio-label--1 {
+.prio-tag--1 {
   color: var(--excluded-text);
+  background-color: var(--excluded-bg);
+  border-color: #fecaca;
 }
 
-.prio-label--2 {
+.prio-tag--2 {
   color: var(--unclear-text);
+  background-color: var(--unclear-bg);
+  border-color: #fde68a;
+}
+
+.prio-tag--3 {
+  color: var(--missing-text);
+  background-color: var(--missing-bg);
+  border-color: var(--missing-dash);
 }
 
 .ask-item__text {

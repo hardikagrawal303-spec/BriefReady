@@ -10,12 +10,18 @@ import { SAMPLE_REQUEST } from "./sample";
 import {
   BRIEF_GROUPS,
   MAX_REQUEST_CHARS,
-  PRIORITY_HEADINGS,
   type AnalyseResponse,
   type Exclusion,
   type Item,
+  type Priority,
   type StatusFilter,
 } from "./types";
+
+const QUESTION_PRIORITY_TAG: Record<Priority, string> = {
+  1: "High",
+  2: "Medium",
+  3: "Low",
+};
 
 type Phase = "idle" | "loading" | "error" | "ready";
 type CopyState = "idle" | "copied" | "failed";
@@ -367,9 +373,6 @@ export function App() {
     };
   }, [result]);
 
-  const totalCount =
-    counts.confirmed + counts.unclear + counts.missing + counts.excluded;
-
   const hasResult = phase === "ready" && result !== null;
 
   return (
@@ -633,9 +636,6 @@ export function App() {
                             className={`segment segment--${seg.key} ${
                               isPressed ? "segment--active" : ""
                             }`}
-                            style={{
-                              flexGrow: Math.max(seg.count, totalCount > 0 ? 1 : 1),
-                            }}
                             aria-pressed={isPressed}
                             onClick={() => handleToggleFilter(seg.key)}
                           >
@@ -913,10 +913,9 @@ export function App() {
                               <span className="ask-item__num">{index + 1}</span>
                               <div className="ask-item__body">
                                 <span
-                                  className={`prio-label prio-label--${question.priority}`}
+                                  className={`prio-tag prio-tag--${question.priority}`}
                                 >
-                                  Priority {question.priority} ·{" "}
-                                  {PRIORITY_HEADINGS[question.priority]}
+                                  {QUESTION_PRIORITY_TAG[question.priority]}
                                 </span>
                                 <p className="ask-item__text">{question.text}</p>
                               </div>
